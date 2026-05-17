@@ -1,0 +1,11 @@
+project_id     = "your-gcp-project-id"
+region         = "us-central1"
+zone           = "us-central1-a"
+cluster_name   = "sre-demo-cluster"
+node_count     = 2
+min_node_count = 1
+max_node_count = 5
+machine_type   = "e2-medium"
+disk_size_gb   = 30
+state_bucket   = "your-terraform-state-bucket"
+environment    = "production"

@@ -1,0 +1,128 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    rule_files:
+      - /etc/prometheus/rules/*.yml
+
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ["alertmanager:9093"]
+
+    scrape_configs:
+      - job_name: "prometheus"
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      - job_name: "sre-demo-app"
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: ["sre-demo"]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            target_label: __address__
+            regex: (.+)
+            replacement: ${1}
+          - source_labels:
+              [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            target_label: __address__
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - action: labelmap
+            regex: __meta_kubernetes_pod_label_(.+)
+
+      - job_name: "kubernetes-nodes"
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+
+  alert-rules.yml: |
+    groups:
+      - name: sre-demo-alerts
+        rules:
+          # High error rate (SLO: 99.5% availability)
+          - alert: HighErrorRate
+            expr: |
+              (
+                sum(rate(http_requests_total{status=~"5.."}[5m]))
+                /
+                sum(rate(http_requests_total[5m]))
+              ) > 0.005
+            for: 2m
+            labels:
+              severity: critical
+            annotations:
+              summary: "High error rate detected"
+              description: "Error rate is {{ $value | humanizePercentage }} (threshold: 0.5%)"
+
+          # High latency (SLO: 99% of requests under 500ms)
+          - alert: HighLatencyP99
+            expr: |
+              histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))
+              > 0.5
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High P99 latency detected"
+              description: "P99 latency is {{ $value }}s (threshold: 500ms)"
+
+          # Pod not ready
+          - alert: PodNotReady
+            expr: kube_pod_status_ready{namespace="sre-demo", condition="true"} == 0
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Pod {{ $labels.pod }} is not ready"
+              description: "Pod has been in a non-ready state for more than 5 minutes"
+
+          # High CPU usage
+          - alert: HighCPUUsage
+            expr: |
+              (
+                sum(rate(container_cpu_usage_seconds_total{namespace="sre-demo"}[5m])) by (pod)
+                /
+                sum(kube_pod_container_resource_limits{namespace="sre-demo", resource="cpu"}) by (pod)
+              ) > 0.85
+            for: 3m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High CPU usage on pod {{ $labels.pod }}"
+              description: "CPU usage is above 85% for more than 3 minutes"
+
+          # High memory usage
+          - alert: HighMemoryUsage
+            expr: |
+              (
+                sum(container_memory_working_set_bytes{namespace="sre-demo"}) by (pod)
+                /
+                sum(kube_pod_container_resource_limits{namespace="sre-demo", resource="memory"}) by (pod)
+              ) > 0.85
+            for: 3m
+            labels:
+              severity: warning
+            annotations:
+              summary: "High memory usage on pod {{ $labels.pod }}"
+              description: "Memory usage is above 85% for more than 3 minutes"
